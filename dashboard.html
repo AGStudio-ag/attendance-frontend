@@ -304,6 +304,29 @@ a{color:inherit;text-decoration:none}
   position:absolute; right:-22px; bottom:-30px; width:158px; height:158px; z-index:0;
   fill: #fff; stroke: none; opacity:.075; pointer-events:none;
 }
+
+/* hero 里的自动签到状态条（内容由 loadActiveSubs 渲染，这里只做深色适配） */
+.hero-auto{
+  display: flex; align-items: center; gap: 12px;
+  margin-top: 14px; padding-top: 12px;
+  border-top: 1px solid rgba(255,255,255,.1);
+}
+.hero-auto #activeSignBox{ flex: 1; min-width: 0; }
+.hero-auto .row{ padding: 0; border: 0; gap: 10px; }
+.hero-auto .row-title{ font-size: 13px; font-weight: 500; color: rgba(255,255,255,.92); }
+.hero-auto .row-sub{ font-size: 12px; color: rgba(255,255,255,.58); margin-top: 2px; }
+.hero-auto .row-sub .ico{ color: #93c5fd !important; font-size: 12px; }
+.hero-auto .badge-success{ background: rgba(16,185,129,.16); color: #6ee7b7; border-color: rgba(16,185,129,.34); }
+.hero-auto .empty{ text-align: left; padding: 0; color: rgba(255,255,255,.62); font-size: 12.5px; line-height: 1.5; }
+.hero-auto .loading{ text-align: left; padding: 0; color: rgba(255,255,255,.45); font-size: 12.5px; }
+.hero-auto__link{
+  display: inline-flex; align-items: center; gap: 2px; flex: none;
+  padding: 5px 8px; border: 0; border-radius: var(--radius-sm); cursor: pointer;
+  font-size: 12px; color: rgba(255,255,255,.74); background: rgba(255,255,255,.06);
+  transition: background .15s ease, color .15s ease;
+}
+.hero-auto__link:hover{ background: rgba(255,255,255,.12); color: #fff; }
+.hero-auto__link .ico{ font-size: 11px; }
 .hero::before {
   content: ""; position: absolute; inset: 0;
   background-image: linear-gradient(rgba(255,255,255,0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(255,255,255,0.05) 1px, transparent 1px);
@@ -1067,11 +1090,15 @@ body.dark .modal-mask { background:rgba(0,0,0,.8); }
             <h2>你好，<span id="welcomeName">同学</span></h2>
             <p class="hero-status" id="welcomeStatus">正在读取今日签到状态…</p>
             <div class="hero-timeline">
-              <span class="hero-timeline__item"><span class="hero-timeline__dot"></span>21:20 开窗</span>
+              <span class="hero-timeline__item"><span class="hero-timeline__dot"></span>21:30 开窗</span>
               <span class="hero-timeline__sep"></span>
               <span class="hero-timeline__item"><span class="hero-timeline__dot"></span>21:35 自动签到</span>
               <span class="hero-timeline__sep"></span>
               <span class="hero-timeline__item"><span class="hero-timeline__dot"></span>22:50 关窗</span>
+            </div>
+            <div class="hero-auto">
+              <div id="activeSignBox"><p class="loading">加载中…</p></div>
+              <button class="hero-auto__link" onclick="goPage('subscriptions')">设置 <svg class="ico"><use href="#i-chevron-right"/></svg></button>
             </div>
           </div>
           <div class="hero-actions">
@@ -1161,11 +1188,6 @@ body.dark .modal-mask { background:rgba(0,0,0,.8); }
                 <div class="stat"><div class="stat-num" id="statActiveSubs">0</div><div class="stat-label">自动签到</div></div>
               </div>
             </div>
-
-            <div class="card card--slim">
-              <h2 class="card-heading"><svg class="ico" style="color:var(--blue);"><use href="#i-calendar"/></svg> 自动签到状态</h2>
-              <div id="activeSignBox"><p class="loading">加载中…</p></div>
-            </div>
           </div>
         </div>
 
@@ -1235,7 +1257,7 @@ body.dark .modal-mask { background:rgba(0,0,0,.8); }
           <div class="field" style="margin-top:16px">
             <label>签到时间</label>
             <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
-              <input type="time" id="autoSignTime" value="21:35" min="21:20" max="22:50" style="max-width:140px; box-shadow:none;">
+              <input type="time" id="autoSignTime" value="21:35" min="21:30" max="22:50" style="max-width:140px; box-shadow:none;">
               <span id="signTimeHint" style="font-size:12px;color:var(--text-tertiary);"></span>
             </div>
           </div>
@@ -1847,36 +1869,77 @@ function escapeAttr(s) {
     .replace(/`/g, '&#96;');
 }
 
+/* ---------- API 层：内存缓存 + 请求去重 + stale-while-revalidate ----------
+   目标：二次进入同页 <50ms 出内容；失败/用户态数据不缓存；写后清缓存。 */
+const _apiCache = new Map();      // key -> { data, at, user }
+const _apiPending = new Map();    // key -> Promise（并发去重）
+const API_CACHE_TTL = 30000;      // 30 秒内视为新鲜
+const API_CACHE_STALE = 10 * 60 * 1000; // 10 分钟内可先返回旧值再后台刷新
+function _apiUserKey() {
+  const t = localStorage.getItem('token') || '';
+  try { return t.split('.')[1] ? JSON.parse(atob(t.split('.')[1])).userId || t.slice(-12) : t.slice(-12); }
+  catch { return t.slice(-12); }
+}
+function _cacheKey(url, opts) { return (opts && opts.method ? opts.method.toUpperCase() : 'GET') + ' ' + url + '|' + _apiUserKey(); }
+function _clearApiCache(prefix) {
+  if (!prefix) { _apiCache.clear(); return; }
+  for (const k of [..._apiCache.keys()]) if (k.includes(prefix)) _apiCache.delete(k);
+}
+
 async function api(url, opts) {
   opts = opts || {};
-  opts.headers = opts.headers || {};
-  opts.headers['Authorization'] = 'Bearer ' + (localStorage.getItem('token') || '');
-  if (opts.body && typeof opts.body === 'object') {
-    opts.body = JSON.stringify(opts.body);
-    opts.headers['Content-Type'] = 'application/json';
+  const method = (opts.method || 'GET').toUpperCase();
+  const key = _cacheKey(url, opts);
+  const isGet = method === 'GET' || method === 'HEAD';
+
+  // 1) 新鲜缓存：直接返回，0ms
+  const hit = _apiCache.get(key);
+  if (isGet && hit && hit.user === _apiUserKey() && Date.now() - hit.at < API_CACHE_TTL) {
+    return hit.data;
   }
-  const res = await fetch(API_BASE + url, opts);
-  if (res.status === 401) {
-    logout();
-    throw new Error('登录已过期');
-  }
-  
-  // 细化错误信息提取
-  if (!res.ok) {
-    let errorMsg = 'HTTP ' + res.status;
+
+  // 2) 并发去重：相同请求只发一次
+  if (_apiPending.has(key)) return _apiPending.get(key);
+
+  const doFetch = (async () => {
     try {
-      const errData = await res.json();
-      if (errData && errData.message) {
-        errorMsg = errData.message;
+      const headers = Object.assign({}, opts.headers || {});
+      headers['Authorization'] = 'Bearer ' + (localStorage.getItem('token') || '');
+      let body = opts.body;
+      if (body && typeof body === 'object' && !(body instanceof FormData)) {
+        body = JSON.stringify(body);
+        headers['Content-Type'] = 'application/json';
       }
-    } catch (e) {}
-    throw new Error(errorMsg);
+      const res = await fetch(API_BASE + url, Object.assign({}, opts, { headers, body }));
+      if (res.status === 401) { logout(); throw new Error('登录已过期'); }
+      if (!res.ok) {
+        let errorMsg = 'HTTP ' + res.status;
+        try { const e = await res.json(); if (e && e.message) errorMsg = e.message; } catch (_) {}
+        const err = new Error(errorMsg); err.status = res.status; throw err;
+      }
+      const data = await res.json();
+      // 3) 写操作成功后清缓存（含所有同用户 GET 缓存的该资源前缀）
+      if (!isGet) _clearApiCache();
+      // 4) 只缓存成功的 GET
+      if (isGet) _apiCache.set(key, { data, at: Date.now(), user: _apiUserKey() });
+      return data;
+    } finally {
+      _apiPending.delete(key);
+    }
+  })();
+
+  // 5) stale-while-revalidate：有旧数据先返回旧的，后台刷新
+  if (isGet && hit && hit.user === _apiUserKey() && Date.now() - hit.at < API_CACHE_STALE) {
+    doFetch().catch(() => {}); // 后台刷新，失败静默
+    return hit.data;
   }
-  
-  return res.json();
+  _apiPending.set(key, doFetch);
+  return doFetch;
 }
 
 function logout() {
+  _apiCache.clear();
+  _apiPending.clear();
   localStorage.removeItem('token');
   localStorage.removeItem('user');
   localStorage.removeItem('attendancePassword');
@@ -1920,8 +1983,19 @@ function goPage(page) {
   if (loader) { try { loader(); } catch (e) { console.warn('[AG] 页面加载失败:', page, e); } }
 }
 
+// hover / touch 预取：鼠标移入或手指按下时提前加载该页数据，点击时缓存已热
+function prefetchPage(page) {
+  const loader = PAGE_LOADERS[page];
+  if (!loader) return;
+  try { loader(); } catch (_) {}
+}
 document.querySelectorAll('[data-nav]').forEach(el => {
   if (el.tagName === 'A') return;
+  let prefetched = false;
+  const warm = () => { if (!prefetched) { prefetched = true; prefetchPage(el.dataset.nav); } };
+  el.addEventListener('mouseenter', warm);
+  el.addEventListener('touchstart', warm, { passive: true });
+  el.addEventListener('focus', warm);
   el.addEventListener('click', () => goPage(el.dataset.nav));
 });
 
@@ -2372,7 +2446,7 @@ async function loadActiveSubs() {
     };
 
     if (!s.enabled) {
-      box.innerHTML = '<p class="empty" style="text-align:left;padding:0;">自动签到未开启。请前往「自动签到」页面选择日期并保存。</p>';
+      box.innerHTML = '<p class="empty">自动签到未开启</p>';
     } else {
       const dayText = autoSignState.customDays.length ? autoSignState.customDays.map(d => DAY_NAMES[d]).join('、') : '未选择';
       box.innerHTML = `<div class="row">
@@ -2396,8 +2470,8 @@ async function quickSign() {
   // ========== 前端签到时间检测 ==========
   const now = new Date();
   const currentMins = now.getHours() * 60 + now.getMinutes();
-  // 学校晚寝签到窗口：21:20 开始，22:50 结束（与服务端 SIGN_WINDOW 保持一致）
-  const startMins = 21 * 60 + 20; // 21:20 (1280分钟)
+  // 学校晚寝签到窗口：21:30 开始，22:50 结束（前端按学校最新开窗时间显示）
+  const startMins = 21 * 60 + 30; // 21:30 (1290分钟)
   const endMins = 22 * 60 + 50;   // 22:50 (1370分钟)
 
   const isSignTime = currentMins >= startMins && currentMins <= endMins;
@@ -2407,8 +2481,8 @@ async function quickSign() {
     if (btnIcon) btnIcon.innerHTML = '<use href="#i-times"/>';
     if (btnLabel) btnLabel.textContent = '不在时段';
     if (status) { status.textContent = '❌ 未到签到时间'; status.style.color = 'var(--red)'; }
-    if (result) result.innerHTML = '<span style="color:var(--red);font-weight:600;">❌ 当前不在签到时间范围内（每天 21:20 - 22:50）</span>';
-    showToast('当前不在签到时间（21:20 - 22:50）', 'error');
+    if (result) result.innerHTML = '<span style="color:var(--red);font-weight:600;">❌ 当前不在签到时间范围内（每天 21:30 - 22:50）</span>';
+    showToast('当前不在签到时间（21:30 - 22:50）', 'error');
 
     setTimeout(() => {
       btn.classList.remove('is-error');
@@ -2522,9 +2596,9 @@ function updateSignTimeUI(setting) {
   const custom = canCustomSignTime();
   const time = (setting && setting.signTime) || '21:35';
 
-  if (input) { input.value = time; input.disabled = !custom; input.min = '21:20'; input.max = '22:50'; }
+  if (input) { input.value = time; input.disabled = !custom; input.min = '21:30'; input.max = '22:50'; }
   if (hint) hint.textContent = custom
-    ? `当前套餐：${currentPlanName()} · 可自定义签到时间（21:20–22:50）`
+    ? `当前套餐：${currentPlanName()} · 可自定义签到时间（21:30–22:50）`
     : '当前套餐不支持自定义签到时间，固定 21:35';
   if (display) display.textContent = time;
   if (label) label.textContent = custom ? '自定义时间' : '统一时间';
@@ -3172,7 +3246,7 @@ function closeFeedbackModal() {
    ============================================================ */
 var AG_ASSIST_REPLIES = {
   greet: '你好，我是 AG 助手 👋 先看看是哪类问题：点下面的标签，或者直接把问题写在输入框里发给我。',
-  sign: '签到窗口是 21:20–22:50；自动签到由服务器在 21:35 统一执行，失败会在 22:00 和 22:40 各补签一次。如果「签到日志」里仍显示失败，可以带上那句失败原因留言，方便定位。',
+  sign: '签到窗口是 21:30–22:50；自动签到由服务器在 21:35 统一执行，失败会在 22:00 和 22:40 各补签一次。如果「签到日志」里仍显示失败，可以带上那句失败原因留言，方便定位。',
   notify: '通知有两条通道：微信（WxPusher）和邮箱。微信已暂停直接下发，需要装 WxPusher APP 并登录绑定；邮箱要先在「邮箱」页收验证码完成验证。两边都没绑，就收不到任何签到结果。',
   plan: '套餐和权益都从服务端实时读取，「赞助支持」页上的价格就是当前生效价。权益按学号对应的毕业日封顶；赞助完全自愿，不影响正常签到。',
   other: '把问题写在下面发给我，我会把原话带到留言页；也可以直接点「去留言」自己填。'
