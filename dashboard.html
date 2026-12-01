@@ -405,7 +405,7 @@ body.dark .hero{ background: #111; border-color: #333; }
 
 /* ===== 首页 Bento 网格改版 ===== */
 /* 安全约束：内容区不使用 position:fixed / pointer-events:none / 负 z-index */
-.page#page-dashboard{display:flex;flex-direction:column;gap:16px}
+.page#page-dashboard > * + *{margin-top:16px}
 .page#page-dashboard > .hero{padding:18px 20px;margin-bottom:0;gap:16px}
 .page#page-dashboard > .hero h1,.page#page-dashboard > .hero h2{font-size:20px}
 .page#page-dashboard > .hero .hero-timeline{margin-top:10px}
@@ -1960,18 +1960,14 @@ function closeGiftModal() {
 }
 
 /* ============================================================
-   数据就绪门控：依赖 currentUser 的按钮，数据没到之前一律禁用
-   状态：pending（加载中）→ ready（可点，由各 render 函数决定最终状态）
-        → failed（加载失败，按钮显示"重试"）
-   ============================================================ */
-/* ============================================================
    Utils
    ============================================================ */
 function showToast(msg, type) {
   const t = document.getElementById('toast');
   if (!t) return;
+  const keepCenter = t.classList.contains('toast-center'); // 修复：保留居中态，避免被下一次 toast 清掉
   t.textContent = msg;
-  t.className = 'toast ' + (type || '') + ' show';
+  t.className = 'toast ' + (type || '') + ' show' + (keepCenter ? ' toast-center' : '');
   clearTimeout(t._tid);
   t._tid = setTimeout(() => t.classList.remove('show'), 3000);
 }
@@ -2967,7 +2963,8 @@ function renderNotifySettings(d) {
   if (!box) return;
   const s = d.settings || {};
   const ch = Array.isArray(s.channels) ? s.channels : [];
-  const avail = d.available || {};
+  // 修复：响应缺 available 时沿用旧值，避免被置空后保存按钮误判"请先绑定"
+  const avail = (d.available && typeof d.available === 'object') ? d.available : notifyAvailable;
   notifyAvailable = avail;
   const hasAnyChannel = !!(avail.wechat || avail.email);
   const level = s.level || 'failure_only';
@@ -3035,7 +3032,7 @@ async function startWxBind() {
   try {
     const d = await api('/user/wxpusher/qrcode');
     if (!d.success) { tip.textContent = d.message || '二维码生成失败'; return; }
-    imgBox.innerHTML = '<img src="' + d.url + '" alt="微信绑定二维码" style="width:220px;height:220px;border-radius:10px;" />';
+    imgBox.innerHTML = '<img src="' + escapeAttr(d.url) + '" alt="微信绑定二维码" style="width:220px;height:220px;border-radius:10px;" />';
     tip.textContent = '请使用微信扫一扫，关注后安装 WxPusher APP 才能收到通知（iPhone 如提示选择应用，请选「AGbot」；二维码 10 分钟内有效）';    if (wxPollTimer) clearInterval(wxPollTimer);
     wxPollTimer = setInterval(pollWxBind, 2000);
   } catch (e) {
@@ -3893,7 +3890,10 @@ async function selectPackage(packageId, method) {
       couponNote.style.display = discount > 0 ? 'block' : 'none';
     }
     document.getElementById('paymentOrderNo').textContent = data.order.payCode || data.order.mark || data.order.orderNo;
-    document.getElementById('qrCodeImage').src = method === 'alipay' ? data.qrCodes.alipay : data.qrCodes.wechat;
+    // 修复：下单成功但响应缺 qrCodes 时抛 TypeError → 被误报"网络错误"且订单已创建
+    const qr = (data.qrCodes || {})[method === 'alipay' ? 'alipay' : 'wechat'];
+    if (!qr) { showToast('订单已创建，但二维码暂不可用，请稍后在支付记录中查看', 'warning'); return; }
+    document.getElementById('qrCodeImage').src = qr;
     document.getElementById('paymentResult').classList.add('hidden');
     document.getElementById('claimSection').classList.add('hidden');
     document.getElementById('paymentRef').value = '';
